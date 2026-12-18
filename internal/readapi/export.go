@@ -5,12 +5,14 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/vzd3v/agent_session_collector/sessionapi"
 )
@@ -116,34 +118,29 @@ type manifest struct {
 }
 
 func (s *Server) bundle(w http.ResponseWriter, r *http.Request, p row, _ url.Values) {
+	controller := http.NewResponseController(w)
+	err := controller.SetWriteDeadline(time.Time{})
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		s.respondError(w, err)
+		return
+	}
 	members, err := s.members(r.Context(), p)
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	files := make([]capture, 0, len(members))
-	defer func() {
-		for _, p := range files {
-			_ = p.file.Close()
-		}
-	}()
-	var total int64
+	header := manifest{Version: 1, Anchor: p.Ref, Artifacts: make([]sessionapi.Session, 0, len(members))}
 	for _, member := range members {
-		if member.SizeBytes < 0 || member.SizeBytes > s.maxBytes-total {
-			s.respondError(w, errLimit)
-			return
-		}
-		total += member.SizeBytes
-		file, err := s.openCapture(r.Context(), member)
+		file, err := s.findCapture(r.Context(), member, 0, false)
 		if err != nil {
 			s.respondError(w, err)
 			return
 		}
-		files = append(files, file)
-	}
-	header := manifest{Version: 1, Anchor: p.Ref, Artifacts: make([]sessionapi.Session, 0, len(files))}
-	for _, file := range files {
-		header.Artifacts = append(header.Artifacts, file.Session)
+		header.Artifacts = append(header.Artifacts, member.Session)
+		if err := file.file.Close(); err != nil {
+			s.respondError(w, err)
+			return
+		}
 	}
 	body, err := json.Marshal(header)
 	if err != nil {
@@ -152,7 +149,12 @@ func (s *Server) bundle(w http.ResponseWriter, r *http.Request, p row, _ url.Val
 	}
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote("session-"+p.ArtifactID+".tar.gz"))
-	z, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	stream := io.Writer(w)
+	archive := archiveWriter{w, controller, s.timeout}
+	if s.timeout > 0 {
+		stream = archive
+	}
+	z, err := gzip.NewWriterLevel(stream, gzip.BestSpeed)
 	if err != nil {
 		s.respondError(w, err)
 		return
@@ -164,11 +166,14 @@ func (s *Server) bundle(w http.ResponseWriter, r *http.Request, p row, _ url.Val
 	if err != nil {
 		s.abort(err)
 	}
-	for _, file := range files {
-		if err := writeEntry(t, file.ArtifactID+".jsonl", file.SizeBytes); err != nil {
-			s.abort(err)
-		}
-		if err := file.write(r.Context(), t); err != nil {
+	if err := z.Flush(); err != nil {
+		s.abort(err)
+	}
+	if err := archive.flush(); err != nil {
+		s.abort(err)
+	}
+	for _, member := range members {
+		if err := s.writeMember(r.Context(), t, member); err != nil {
 			s.abort(err)
 		}
 	}
@@ -178,6 +183,58 @@ func (s *Server) bundle(w http.ResponseWriter, r *http.Request, p row, _ url.Val
 	if err := z.Close(); err != nil {
 		s.abort(err)
 	}
+	if err := archive.flush(); err != nil {
+		s.abort(err)
+	}
+}
+
+// Bound stalled writes without imposing an absolute deadline on a streaming archive.
+type archiveWriter struct {
+	io.Writer
+	controller *http.ResponseController
+	timeout    time.Duration
+}
+
+func (w archiveWriter) Write(p []byte) (int, error) {
+	err := w.controller.SetWriteDeadline(time.Now().Add(w.timeout))
+	if errors.Is(err, http.ErrNotSupported) {
+		return w.Writer.Write(p)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, err := w.Writer.Write(p)
+	return n, errors.Join(err, w.controller.SetWriteDeadline(time.Time{}))
+}
+
+func (w archiveWriter) flush() error {
+	if w.timeout <= 0 {
+		err := w.controller.Flush()
+		if errors.Is(err, http.ErrNotSupported) {
+			return nil
+		}
+		return err
+	}
+	err := w.controller.SetWriteDeadline(time.Now().Add(w.timeout))
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.Join(w.controller.Flush(), w.controller.SetWriteDeadline(time.Time{}))
+}
+
+func (s *Server) writeMember(ctx context.Context, writer *tar.Writer, member row) error {
+	file, err := s.findCapture(ctx, member, 0, true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.file.Close() }()
+	if err := writeEntry(writer, member.ArtifactID+".jsonl", member.SizeBytes); err != nil {
+		return err
+	}
+	return file.write(ctx, writer)
 }
 
 func writeEntry(t *tar.Writer, name string, size int64) error {

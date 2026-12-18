@@ -340,7 +340,17 @@ func storeArtifactMetadata(ctx context.Context, db *sql.DB, file mirrorFile, key
 		return err
 	}
 	eventHash := file.LastEventMetadataSHA256
-	_, err = db.ExecContext(ctx, `UPDATE sessions SET source_id=?,artifact_id=?,relative_path=?,artifact_role=?,source_encoding=?,latest_physical_sha256=?,latest_raw_size_bytes=?,host_name=?,env=?,data_class=?,metadata_json=?,metadata_sha256=?,last_index_event_metadata_sha256=?,native_session_id=?,native_agent_id=?,native_root_id=?,native_parent_id=?,native_fork_id=?,identity_evidence_json=?,projection_version=?,projection_raw_sha256=? WHERE session_key=?`, file.SourceID, file.ArtifactID, file.RelativePath, file.Role, file.Encoding, file.PhysicalSHA256, file.RawSizeBytes, file.Descriptor.HostName, file.Descriptor.Env, file.Descriptor.DataClass, string(labels), file.MetadataSHA256, eventHash, file.Native.SessionID, file.Native.AgentID, file.Native.RootID, file.Native.ParentID, file.Native.ForkID, string(evidence), nativeid.Version, file.RawSHA256, key)
+	_, err = db.ExecContext(ctx, `UPDATE sessions SET
+source_id=?,artifact_id=?,relative_path=?,artifact_role=?,source_encoding=?,latest_physical_sha256=?,
+latest_raw_size_bytes=?,host_name=?,env=?,data_class=?,metadata_json=?,metadata_sha256=?,
+last_index_event_metadata_sha256=?,native_session_id=?,native_agent_id=?,native_root_id=?,
+native_parent_id=?,native_fork_id=?,native_subagent_parent_id=?,identity_evidence_json=?,
+projection_version=?,projection_raw_sha256=? WHERE session_key=?`,
+		file.SourceID, file.ArtifactID, file.RelativePath, file.Role, file.Encoding, file.PhysicalSHA256,
+		file.RawSizeBytes, file.Descriptor.HostName, file.Descriptor.Env, file.Descriptor.DataClass,
+		string(labels), file.MetadataSHA256, eventHash, file.Native.SessionID, file.Native.AgentID,
+		file.Native.RootID, file.Native.ParentID, file.Native.ForkID, file.Native.SubagentParentID,
+		string(evidence), nativeid.Version, file.RawSHA256, key)
 	if err != nil {
 		return err
 	}

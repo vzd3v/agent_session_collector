@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vzd3v/agent_session_collector/internal/schema"
 	"github.com/vzd3v/agent_session_collector/sessionapi"
@@ -32,10 +33,11 @@ type Server struct {
 	cursorKey  [32]byte
 	slots      chan struct{}
 	maxBytes   int64
+	timeout    time.Duration
 }
 
 func New(ctx context.Context, c Config, log *slog.Logger) (*Server, error) {
-	server := &Server{log: log, tokensFile: c.TokensFile, maxBytes: c.MaxBytes, slots: make(chan struct{}, c.MaxTransfers)}
+	server := &Server{log: log, tokensFile: c.TokensFile, maxBytes: c.MaxBytes, timeout: c.Timeout, slots: make(chan struct{}, c.MaxTransfers)}
 	if _, err := rand.Read(server.cursorKey[:]); err != nil {
 		return nil, err
 	}
@@ -207,6 +209,10 @@ func (s *Server) respondError(w http.ResponseWriter, err error) {
 		http.Error(w, errMissing.Error(), http.StatusNotFound)
 	case errors.Is(err, errGeneration):
 		http.Error(w, errGeneration.Error(), http.StatusConflict)
+	case errors.Is(err, errTree):
+		http.Error(w, errTree.Error(), http.StatusConflict)
+	case errors.Is(err, errReindex):
+		http.Error(w, errReindex.Error(), http.StatusServiceUnavailable)
 	case errors.Is(err, errLimit):
 		http.Error(w, errLimit.Error(), http.StatusRequestEntityTooLarge)
 	case errors.Is(err, errCursor):

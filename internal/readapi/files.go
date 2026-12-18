@@ -21,6 +21,14 @@ type capture struct {
 	encoding string
 }
 
+type captureLocation struct {
+	root     *os.File
+	path     string
+	encoding string
+	hash     string
+	size     int64
+}
+
 type contextReader struct {
 	context.Context
 	io.Reader
@@ -34,19 +42,24 @@ func (r contextReader) Read(p []byte) (int, error) {
 }
 
 func (s *Server) openCapture(ctx context.Context, p row) (capture, error) {
-	if p.SizeBytes < 0 || p.SizeBytes > s.maxBytes {
+	return s.findCapture(ctx, p, s.maxBytes, true)
+}
+
+func (s *Server) findCapture(ctx context.Context, p row, maxBytes int64, verifyHash bool) (capture, error) {
+	if p.SizeBytes < 0 || !sessionapi.ValidSHA256(p.SHA256) {
+		return capture{}, errGeneration
+	}
+	if maxBytes > 0 && p.SizeBytes > maxBytes {
 		return capture{}, errLimit
 	}
-	type candidate struct {
-		root                 *os.File
-		path, encoding, hash string
-		size                 int64
-	}
-	candidates := []candidate{
+	candidates := []captureLocation{
 		{s.archive, p.archivePath, artifact.Zstd, p.archiveSHA, -1},
 		{s.mirror, p.mirrorPath, p.mirrorEncoding, p.physicalSHA, p.physicalSize},
 	}
 	for _, c := range candidates {
+		if err := ctx.Err(); err != nil {
+			return capture{}, err
+		}
 		if c.path == "" || !sessionapi.ValidSHA256(c.hash) || (c.encoding != artifact.Plain && c.encoding != artifact.Zstd) {
 			continue
 		}
@@ -54,7 +67,7 @@ func (s *Server) openCapture(ctx context.Context, p row) (capture, error) {
 		if err != nil {
 			continue
 		}
-		valid, err := verifyFile(ctx, f, c.size, c.hash, s.maxBytes)
+		valid, err := c.check(ctx, f, maxBytes, verifyHash)
 		if valid && err == nil {
 			return capture{row: p, file: f, encoding: c.encoding}, nil
 		}
@@ -64,6 +77,14 @@ func (s *Server) openCapture(ctx context.Context, p row) (capture, error) {
 		}
 	}
 	return capture{}, errGeneration
+}
+
+func (c captureLocation) check(ctx context.Context, file *os.File, maxBytes int64, verifyHash bool) (bool, error) {
+	if verifyHash {
+		return verifyFile(ctx, file, c.size, c.hash, maxBytes)
+	}
+	info, err := file.Stat()
+	return err == nil && (c.size < 0 || info.Size() == c.size), err
 }
 
 // openIndexed resolves only beneath the configured directory descriptor. Each
@@ -106,7 +127,7 @@ func verifyFile(ctx context.Context, f *os.File, expectedSize int64, expectedHas
 	if err != nil {
 		return false, err
 	}
-	if (expectedSize >= 0 && info.Size() != expectedSize) || info.Size() > maxBytes+(1<<20) {
+	if (expectedSize >= 0 && info.Size() != expectedSize) || (maxBytes > 0 && info.Size() > maxBytes+(1<<20)) {
 		return false, nil
 	}
 	h := sha256.New()
@@ -140,12 +161,13 @@ func (p capture) read(ctx context.Context, offset int64, consume func(io.Reader)
 
 func (p capture) write(ctx context.Context, dst io.Writer) error {
 	return p.read(ctx, 0, func(src io.Reader) error {
-		if _, err := io.CopyN(dst, src, p.SizeBytes); err != nil {
+		hash := sha256.New()
+		if _, err := io.CopyN(io.MultiWriter(dst, hash), src, p.SizeBytes); err != nil {
 			return err
 		}
 		var extra [1]byte
 		n, err := io.ReadFull(src, extra[:])
-		if n != 0 || !errors.Is(err, io.EOF) {
+		if n != 0 || !errors.Is(err, io.EOF) || hex.EncodeToString(hash.Sum(nil)) != p.SHA256 {
 			return errGeneration
 		}
 		return nil

@@ -62,7 +62,9 @@ remain unresolved. Explicit native parent/fork fields provide separate edges.
 Unknown records and incomplete tails remain in the captured bytes.
 
 Native fields are `native_session_id`, `native_agent_id`, `native_root_id`,
-`native_parent_id`, `native_fork_id`. `identity_evidence_json` records projection
+`native_parent_id`, `native_fork_id` and `native_subagent_parent_id`. The last
+field records a Codex subagent spawn edge supported by native source metadata.
+`identity_evidence_json` records projection
 status and evidence. `projection_version` and `projection_raw_sha256` cache that
 rebuildable projection by parser revision and logical hash. Existing archive-only
 rows are backfilled by streaming the verified archive once when this cache is

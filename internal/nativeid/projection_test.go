@@ -15,8 +15,12 @@ func TestCodexHeaderOwnershipAndRelationships(t *testing.T) {
 	}
 	body := header(parent, "") + header(child, `,"parent_thread_id":"`+parent+`","session_id":"`+parent+`","forked_from_id":"`+parent+`"`)
 	p := Parse(strings.NewReader(body), "codex", "sessions/rollout-2026-10-29T00-00-00-"+child+".jsonl", artifact.Transcript)
-	if p.SessionID != child || p.ParentID != parent || p.RootID != parent || p.ForkID != parent {
+	if p.SessionID != child || p.ParentID != parent || p.RootID != parent || p.ForkID != parent || p.SubagentParentID != "" {
 		t.Fatalf("inherited headers: %#v", p)
+	}
+	p = Parse(strings.NewReader(header(child, `,"thread_source":"subagent","parent_thread_id":"`+parent+`"`)), "codex", "sessions/opaque.jsonl", artifact.Transcript)
+	if p.SubagentParentID != parent {
+		t.Fatalf("explicit thread source lost its spawn parent: %#v", p)
 	}
 	p = Parse(strings.NewReader(body), "codex", "sessions/unrecognized.jsonl", artifact.Transcript)
 	if p.Status != "conflict" || p.SessionID != "" {

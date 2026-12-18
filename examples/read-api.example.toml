@@ -7,6 +7,8 @@ tokens_file = "/etc/agent-session-collector/read-tokens.json"
 listen = "127.0.0.1:8765"
 # socket = "/run/agent-session-collector/read.sock"
 
+# Maximum uncompressed bytes for events and single-file transcripts.
 max_bytes = 536870912
 max_transfers = 4
+# Response timeout for ordinary reads and blocked-write timeout for archives.
 timeout = "2m"

@@ -46,12 +46,17 @@ type fixture struct {
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
+	return newLimitedFixture(t, 32<<20)
+}
+
+func newLimitedFixture(t *testing.T, maxBytes int64) fixture {
+	t.Helper()
 	dir := t.TempDir()
 	f := fixture{
 		cfg: Config{
 			Catalog: filepath.Join(dir, "catalog.sqlite"), Mirror: filepath.Join(dir, "mirror"),
 			Archive: filepath.Join(dir, "archive"), TokensFile: filepath.Join(dir, "tokens.json"),
-			MaxBytes: 32 << 20, MaxTransfers: 2,
+			MaxBytes: maxBytes, MaxTransfers: 2,
 		},
 		first:  sessionapi.SourceID("synthetic-one", "operator", "claude"),
 		second: sessionapi.SourceID("synthetic-two", "operator", "claude"),
@@ -239,6 +244,11 @@ func TestExportsVerifyGenerationAndBundleMembership(t *testing.T) {
 	}
 	if len(actual) != 2 || actual[a.ArtifactID+".jsonl"] != a.SHA256 || actual[child.ArtifactID+".jsonl"] != child.SHA256 {
 		t.Fatalf("archive members=%v", actual)
+	}
+	childManifest, childContents := downloadBundle(t, f.client, child)
+	if childManifest.Anchor != child || len(childManifest.Artifacts) != 2 ||
+		childContents[a.ArtifactID+".jsonl"] != a.SHA256 || childContents[child.ArtifactID+".jsonl"] != child.SHA256 {
+		t.Fatal("Claude subagent link did not return its complete project-local tree")
 	}
 	if err := os.WriteFile(filename, []byte(strings.Repeat("x", len(testTranscript))), 0o600); err != nil {
 		t.Fatal(err)

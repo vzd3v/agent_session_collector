@@ -13,29 +13,58 @@ import (
 	"github.com/vzd3v/agent_session_collector/internal/sessionid"
 )
 
-const Version = 1
+const Version = 2
 const MaxRecordBytes = 16 * 1024 * 1024
 const MaxHeaderIDs = 256
+const UnknownSubagentParent = "unknown_subagent_parent"
 
 var uuidRE = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var agentRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 
 type Projection struct {
-	SessionID string `json:"session_id,omitempty"`
-	AgentID   string `json:"agent_id,omitempty"`
-	RootID    string `json:"root_id,omitempty"`
-	ParentID  string `json:"parent_id,omitempty"`
-	ForkID    string `json:"fork_id,omitempty"`
-	Status    string `json:"status"`
-	Evidence  string `json:"evidence"`
+	SessionID        string `json:"session_id,omitempty"`
+	AgentID          string `json:"agent_id,omitempty"`
+	RootID           string `json:"root_id,omitempty"`
+	ParentID         string `json:"parent_id,omitempty"`
+	SubagentParentID string `json:"subagent_parent_id,omitempty"`
+	ForkID           string `json:"fork_id,omitempty"`
+	Status           string `json:"status"`
+	Evidence         string `json:"evidence"`
 }
 
 type codexMeta struct {
-	ID        string          `json:"id"`
-	SessionID string          `json:"session_id"`
-	Parent    string          `json:"parent_thread_id"`
-	Fork      string          `json:"forked_from_id"`
-	Source    json.RawMessage `json:"source"`
+	ID             string          `json:"id"`
+	SessionID      string          `json:"session_id"`
+	Parent         string          `json:"parent_thread_id"`
+	Fork           string          `json:"forked_from_id"`
+	Source         json.RawMessage `json:"source"`
+	ThreadSource   string          `json:"thread_source"`
+	SubagentParent string          `json:"-"`
+	Subagent       bool            `json:"-"`
+}
+
+func (m *codexMeta) projectSubagentParent() {
+	var source struct {
+		Subagent json.RawMessage `json:"subagent"`
+	}
+	var subagent struct {
+		Spawn *struct {
+			Parent string `json:"parent_thread_id"`
+		} `json:"thread_spawn"`
+	}
+	if json.Unmarshal(m.Source, &source) == nil && len(source.Subagent) > 0 {
+		// Older clients use a source.subagent string and the top-level parent ID.
+		_ = json.Unmarshal(source.Subagent, &subagent)
+	}
+	if subagent.Spawn != nil && uuidRE.MatchString(subagent.Spawn.Parent) {
+		m.SubagentParent = strings.ToLower(subagent.Spawn.Parent)
+		if m.Parent == "" {
+			m.Parent = m.SubagentParent
+		}
+	} else if m.ThreadSource == "subagent" || (len(source.Subagent) > 0 && string(source.Subagent) != "null") {
+		m.SubagentParent = m.Parent
+	}
+	m.Subagent = m.SubagentParent != "" || m.ThreadSource == "subagent" || subagent.Spawn != nil
 }
 
 func Parse(r io.Reader, agent, rel, role string) Projection {
@@ -105,21 +134,12 @@ func Parse(r io.Reader, agent, rel, role string) Projection {
 				} else {
 					m.Fork = strings.ToLower(m.Fork)
 				}
-				if m.Parent == "" {
-					var s struct {
-						Subagent struct {
-							Spawn struct {
-								Parent string `json:"parent_thread_id"`
-							} `json:"thread_spawn"`
-						} `json:"subagent"`
-					}
-					if json.Unmarshal(m.Source, &s) == nil && uuidRE.MatchString(s.Subagent.Spawn.Parent) {
-						m.Parent = strings.ToLower(s.Subagent.Spawn.Parent)
-					}
-				}
+				m.projectSubagentParent()
 				// Retain only bounded identity fields, never arbitrary multi-megabyte source payloads.
 				m.Source = nil
-				if old, ok := headers[m.ID]; ok && (old.SessionID != m.SessionID || old.Parent != m.Parent || old.Fork != m.Fork) {
+				m.ThreadSource = ""
+				if old, ok := headers[m.ID]; ok && (old.SessionID != m.SessionID || old.Parent != m.Parent ||
+					old.Subagent != m.Subagent || old.SubagentParent != m.SubagentParent || old.Fork != m.Fork) {
 					p.Status = "conflict"
 					p.Evidence = "conflicting native headers"
 					return p
@@ -157,6 +177,11 @@ done:
 			}
 			if uuidRE.MatchString(m.Parent) {
 				p.ParentID = m.Parent
+			}
+			p.SubagentParentID = m.SubagentParent
+			if m.Subagent && p.SubagentParentID == "" {
+				p.Status = UnknownSubagentParent
+				p.Evidence = "subagent spawn without a valid parent ID"
 			}
 			if uuidRE.MatchString(m.Fork) {
 				p.ForkID = m.Fork

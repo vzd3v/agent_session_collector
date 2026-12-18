@@ -1,11 +1,13 @@
 # Session Read API
 
 Run `asc-hub migrate -config hub.toml` before starting
-`asc-hub serve -config read-api.toml`. Use the same catalog and storage paths as
-the hub jobs. The [example config](../examples/read-api.example.toml) defines
-the local loopback listener, transfer timeout, maximum uncompressed bytes per
-transfer and maximum simultaneous reads. A Unix socket can replace loopback
-TCP. Create storage and socket parent directories before starting. The reader
+`asc-hub serve -config read-api.toml`. After upgrading, run
+`asc-hub index -config hub.toml` to refresh Codex subagent relationships. Use
+the same catalog and storage paths as the hub jobs. The
+[example config](../examples/read-api.example.toml) defines the local loopback
+listener, timeout, maximum uncompressed bytes for single-file reads and maximum
+simultaneous transfers. A Unix socket can replace loopback TCP. Create storage
+and socket parent directories before starting. The reader
 needs read access to stored captures and opens the catalog in SQLite read-only
 mode. Keep its catalog directory writable for SQLite to create WAL bookkeeping
 files at cold start. The mirror and archive can be mounted read-only.
@@ -24,6 +26,8 @@ The protected JSON token file holds an array of entries. Each entry has
 Use uniformly random tokens with at least 32 bytes of entropy. To derive a source
 ID, use an indexed `source_id` or the Go API's
 `sessionapi.SourceID(sender, user, provider)` with the exact configured values.
+The Go helper `sessionapi.ArtifactID(sourceID, relativePath)` derives the
+artifact ID from the exact catalog-relative path.
 Send the token in `Authorization: Bearer <token>`.
 
 Replace the JSON file atomically to update or revoke a token. An empty array
@@ -56,16 +60,23 @@ indicates a partial final JSONL record with `incomplete_tail`. The exact transcr
 includes those bytes. Restart pagination after a reader restart or a query-scope
 change. A stale event generation returns `409`.
 
-The archive contains the anchor plus transcript artifacts of the same source and
-native session. Claude subagents are scoped to the anchor's project. An unresolved
-native ID exports the anchor alone. Member names are `<artifact_id>.jsonl`. The
-manifest gives each member's identifiers, logical digest and length so consumers
-can verify the captures. The source-wide name index and companion files stay on
-the hub. A bundle is limited to 64 transcript artifacts.
+The archive contains the root transcript and all indexed subagents, at any depth,
+within the same source. Claude exports are scoped to the anchor's project. Codex
+membership follows explicit subagent spawn relationships. An ordinary fork is
+independent. Member names are `<artifact_id>.jsonl`. The manifest identifies the
+selected anchor and gives each member's identifiers, logical SHA-256 and length.
+The source-wide name index and companion files stay on the hub.
+
+Archives stream without a count or byte cap. `timeout` applies to blocked archive
+writes. If a capture changes or becomes unavailable during transfer, the server
+aborts the stream. Clients should check the gzip footer and verify manifest
+members before accepting an export. A tree includes only children the hub has
+received and indexed.
 
 JSON and JSONL support `Accept-Encoding: gzip`. Missing or disallowed items
-return `404`. An unavailable indexed generation returns `409`. Size limits
-return `413`, and transfer saturation returns `503` with `Retry-After`.
+return `404`. An unavailable generation or unresolved tree returns `409`.
+A Codex tree that needs reindexing returns `503`. Single-file size limits return
+`413`, and transfer saturation returns `503` with `Retry-After`.
 Liveness and catalog readiness are available at `/healthz` and `/readyz`.
 
 ## MCP

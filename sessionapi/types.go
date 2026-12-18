@@ -16,6 +16,11 @@ const MaxSources = 2048
 // SourceID calculates the canonical ID of an explicitly configured source.
 func SourceID(sender, user, provider string) string { return source.ID(sender, user, provider) }
 
+// ArtifactID calculates the canonical ID from the source and exact catalog-relative path.
+func ArtifactID(sourceID, relativePath string) string {
+	return source.ArtifactID(sourceID, relativePath)
+}
+
 // ValidID reports whether id has canonical source or artifact notation.
 func ValidID(id string) bool { return ValidSourceID(id) || ValidArtifactID(id) }
 
