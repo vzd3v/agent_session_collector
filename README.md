@@ -45,7 +45,7 @@ data. Treat the hub as sensitive infrastructure. See
 
 ## Requirements
 
-- Go 1.27.4 or newer to build.
+- Go 1.27.5 or newer to build.
 - `rsync` on sender and hub hosts.
 - `zstd` on the hub for native compressed input or archive compaction.
 - SSH access from each sender to its dedicated hub receive account.
